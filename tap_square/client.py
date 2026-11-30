@@ -100,14 +100,19 @@ class SquareClient():
         self._environment = 'sandbox' if config.get('sandbox') == 'true' else 'production'
 
         self._access_token = self._get_access_token(config, config_path)
-        self._client = Client(access_token=self._access_token, environment=self._environment)
+
+        headers = {}
+        if 'merchant_token' in config:
+            headers["x-sq-auth-organization-oauth-merchant-token"] = config['merchant_token']
+
+        self._client = Client(access_token=self._access_token, environment=self._environment, additional_headers=headers)
 
         # The Timecards (Labor API) endpoint only exists in the rewritten Square SDK, so we
         # keep a second client built from the new SDK alongside the legacy one. It reuses the
         # same access token obtained above.
         new_sdk_environment = (SquareEnvironment.SANDBOX if self._environment == 'sandbox'
                                else SquareEnvironment.PRODUCTION)
-        self._new_client = Square(token=self._access_token, environment=new_sdk_environment)
+        self._new_client = Square(token=self._access_token, environment=new_sdk_environment, headers=headers)
 
     def _get_access_token(self, config, config_path):
         '''
