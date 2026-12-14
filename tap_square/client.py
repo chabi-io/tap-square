@@ -2,6 +2,7 @@ from datetime import timedelta
 import urllib.parse
 import json
 import requests
+import httpx
 from square_legacy.client import Client
 from square import Square
 from square.environment import SquareEnvironment
@@ -13,6 +14,23 @@ import backoff
 
 LOGGER = singer.get_logger()
 REFRESH_TOKEN_BEFORE = 22
+
+# Transport-level failures surface as exceptions from the HTTP library rather than as
+# an error response, so the `result.is_error()` / `ApiError` checks below never see
+# them: a dropped connection ("Remote end closed connection without response"), a
+# timeout, or a body cut off mid-stream. They are transient and get the same backoff
+# as a 5xx. The legacy SDK (`square_legacy`) speaks HTTP through `requests`...
+RETRYABLE_REQUESTS_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
+# ...and the new SDK (`square`) through `httpx`.
+RETRYABLE_HTTPX_ERRORS = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
 
 def get_batch_token_from_headers(headers):
     link = headers.get('link')
@@ -39,8 +57,11 @@ def should_giveup_api_error(ex):
     """
     Giveup predicate for the new Square SDK, which raises `ApiError` on non-2xx
     responses. We retry only rate-limit (429) and server (5xx) errors and give up
-    on everything else (e.g. 400/401/403/410).
+    on everything else (e.g. 400/401/403/410). Transport failures carry no status
+    code and are always retried.
     """
+    if isinstance(ex, RETRYABLE_HTTPX_ERRORS):
+        return False
     code = getattr(ex, "status_code", None)
     return not (code == 429 or (code is not None and code >= 500))
 
@@ -153,7 +174,7 @@ class SquareClient():
     @staticmethod
     @backoff.on_exception(
         backoff.expo,
-        RetryableError,
+        (RetryableError,) + RETRYABLE_REQUESTS_ERRORS,
         max_time=600, # seconds
         giveup=should_not_retry,
         on_backoff=log_backoff,
@@ -184,7 +205,7 @@ class SquareClient():
     @staticmethod
     @backoff.on_exception(
         backoff.expo,
-        ApiError,
+        (ApiError,) + RETRYABLE_HTTPX_ERRORS,
         max_time=600, # seconds
         giveup=should_giveup_api_error,
         on_backoff=log_backoff,
@@ -193,7 +214,8 @@ class SquareClient():
     def _retryable_new_sdk_call(call):
         '''
         Invokes a new-SDK call (a zero-arg callable). The new SDK raises `ApiError`
-        on non-2xx responses; retryable ones (429/5xx) are retried with backoff.
+        on non-2xx responses; retryable ones (429/5xx) are retried with backoff, as
+        are `httpx` transport failures (see `RETRYABLE_HTTPX_ERRORS`).
         '''
         return call()
 

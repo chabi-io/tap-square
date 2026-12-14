@@ -1,5 +1,9 @@
 # Changelog
 
+## [v3.0.1](2026-12-14)
+
+* Retries transport-level failures from the Square API (a dropped connection, a timeout, a response cut off mid-stream) with the same backoff as 429/5xx responses. Previously a single `Connection aborted` / `RemoteDisconnected` raised by `requests` (legacy SDK) or `httpx` (new SDK) escaped the retry wrappers and failed the whole sync.
+
 ## [v3.0.0](2026-06-29)
 
 * Adds the `timecards` stream (Square Labor API `SearchTimecards`).
